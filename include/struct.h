@@ -66,6 +66,7 @@ typedef struct {
     bool iot;
     int threads;
     bool web_dashboard;
+    int web_dashboard_port;
 } MiningConfig;
 #endif
 

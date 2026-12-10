@@ -66,6 +66,11 @@
             <td><code>bool</code><br></td>
             <td>Either <code>true</code> or <code>false</code>. The web dashboard will run on port 8080 of the PS3's IP address.</td>
         </tr>
+        <tr>
+            <td><code>web_dashboard_port</code></td>
+            <td><code>int</code><br></td>
+            <td>The port to serve the web dashboard. If this is left blank, the application will default to 8080</td>
+        </tr>
     </tbody>
 </table>
 *Limited threads to 3, as we get on average 0.52Mh with 3 threads. The Kolka system will diminish our returns by increasing difficulty should we go any harder. This is a nice middleground in terms of efficiency.

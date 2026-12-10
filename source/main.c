@@ -81,10 +81,20 @@ MiningConfig mc = {
     .wallet_address = NULL,
     .miner_key = NULL,
     .threads = 0,
-    .web_dashboard = false
+    .web_dashboard = false,
+    .web_dashboard_port = 8080
 };
 
 MiningResults mr = {0};
+
+// web dashboard thread reports errors here; the main thread shows them
+static volatile int web_error = 0;
+static char web_error_msg[128] = {0};
+
+static void web_fail(const char* msg) {
+    snprintf(web_error_msg, sizeof(web_error_msg), "%s", msg);
+    web_error = 1;
+}
 
 vs32 dialog_action = 0;
 void dialog_handle(msgButton button, void *userdata) {
@@ -314,6 +324,7 @@ void parse_config_file(MiningConfig* config) {
         fprintf(file, "rig_id:ps3ducominer\n"); //default to something nice
         fprintf(file, "threads:1\n"); //single threaded recommended
         fprintf(file, "web_dashboard:false\n"); //default false
+        fprintf(file, "web_dashboard_port:8080\n"); //default 8080
         fprintf(file, "iot:false"); //default false
         fclose(file);
         cleanup("A config file was created at %s. Please set values and restart the application.", CONFIG_FILE);
@@ -372,6 +383,9 @@ void parse_config_file(MiningConfig* config) {
                 cleanup("The value of 'web_dashboard:' was not set correctly (in the config file). Must be either true or false.");
             config->web_dashboard = (strcmp(value, "true") == 0) ? true : false;
         }
+        else if (strcmp(key, "web_dashboard_port") == 0) {
+            config->web_dashboard_port = atoi(value);
+        }
         else if (strcmp(key, "iot") == 0) {
             if (strlen(value) < 1)
                 cleanup("The value of 'iot:' was not set correctly (in the config file). Must be either true or false.");
@@ -416,15 +430,15 @@ void replace_placeholder(char** str, const char* placeholder, const char* value)
 }
 
 void* web_dashboard(void* arg) {
-    pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL);
+    pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
     pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
 
     struct sockaddr_in address = { 0 };
     int addrlen = sizeof(address);
 
-    if ((res.web_dashboard->server_fd = socket(AF_INET, SOCK_STREAM, 0)) == 0) {
-        netDebug("socket");
-        cleanup("Could not create the socket for web dashboard.");
+    if ((res.web_dashboard->server_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
+        web_fail("Could not create the socket for web dashboard.");
+        return NULL;
     }
 
     u8 opt = 1;
@@ -432,16 +446,20 @@ void* web_dashboard(void* arg) {
 
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = INADDR_ANY;
-    address.sin_port = htons(8080);
+    address.sin_port = htons(mc.web_dashboard_port);
 
     if (bind(res.web_dashboard->server_fd, (struct sockaddr*)&address, sizeof(address)) < 0) {
-        netDebug("bind fail");
-        cleanup("The web dashboard failed to bind to the socket.");
+        close(res.web_dashboard->server_fd);
+        res.web_dashboard->server_fd = -1;
+        web_fail("The web dashboard failed to bind, is the port in use?");
+        return NULL;
     }
 
     if (listen(res.web_dashboard->server_fd, 3) < 0) {
-        netDebug("listen fail");
-        cleanup("The web dashboard failed to initialize its server.");
+        close(res.web_dashboard->server_fd);
+        res.web_dashboard->server_fd = -1;
+        web_fail("The web dashboard failed to initialize its server.");
+        return NULL;
     }
 
     while (1) {
@@ -454,13 +472,15 @@ void* web_dashboard(void* arg) {
                 sched_yield();
                 continue;
             }
-            else {
-                break;
-            }
+            break;
         }
 
         char* template = strdup(html);
-        if (!template) return NULL;
+        if (!template) {
+            close(res.web_dashboard->client_fd);
+            res.web_dashboard->client_fd = -1;
+            continue;
+        }
 
         char device_buf[64];
         char version_buf[6];
@@ -498,6 +518,7 @@ void* web_dashboard(void* arg) {
         send(res.web_dashboard->client_fd, template, strlen(template), 0);
         free(template);
         close(res.web_dashboard->client_fd);
+        res.web_dashboard->client_fd = -1;
     }
     return NULL;
 }
@@ -552,7 +573,7 @@ void unrolled_hash(const uint8_t hash[20], char result_hash[41]) { //my favorite
 }
 
 void* do_mining_work(void *arg) {
-    pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL);
+    pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, NULL);
     pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
 
     ThreadData* td = (ThreadData*)arg;
@@ -829,6 +850,12 @@ int main(int argc, const char* argv[]) {
     //create web dashboard thread
     if (mc.web_dashboard) {
         res.web_dashboard = malloc(sizeof(WebDashboard));
+        if (!res.web_dashboard) {
+            cleanup("Failed to allocate memory for the web dashboard.");
+        }
+        res.web_dashboard->server_fd = -1;
+        res.web_dashboard->client_fd = -1;
+        res.web_dashboard->wd_thread_created = 0;
         if (pthread_create(&res.web_dashboard->wd_thread, NULL, web_dashboard, (void*)res.web_dashboard) != 0) {
             cleanup("Failed to create the web dashboard thread.");
         }
@@ -860,6 +887,12 @@ int main(int argc, const char* argv[]) {
     char numthreads[13];
     char thread_lines[mc.threads][4][106]; //1 per buffer, 4 lines (3+1 lb), 256 size
     while(!exit_requested) { //appletmainloop equiv
+        // web dashboard thread failed; report it from the main thread
+        if (web_error) {
+            cleanup("%s", web_error_msg);
+            return 0;
+        }
+
         tiny3d_Clear(0xff000000, TINY3D_CLEAR_ALL);
 
         //handle pad data
