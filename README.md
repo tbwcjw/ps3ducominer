@@ -64,7 +64,7 @@
         <tr>
             <td><code>web_dashboard</code></td>
             <td><code>bool</code><br></td>
-            <td>Either <code>true</code> or <code>false</code>. The web dashboard will run on port 8080 of the PS3's IP address.</td>
+            <td>Either <code>true</code> or <code>false</code>. The web dashboard will run on port 8080 of the PS3's IP address by default.</td>
         </tr>
         <tr>
             <td><code>web_dashboard_port</code></td>
